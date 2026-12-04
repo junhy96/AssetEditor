@@ -1,0 +1,8 @@
+# 툴이 쓰는 곳 (설정·보관함·풀어 둔 팩·스크린샷 — 받은 팩 그림이 들어 있어서 올리면 안 됨)
+data/
+# 이 PC 전용 바로가기 (tests/make_shortcut.py 로 다시 만듦)
+*.lnk
+__pycache__/
+*.pyc
+*.log
+node_modules/

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="token" content="__TOKEN__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>에셋 정리 도우미</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/css/app.css?v=__VERSION__">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="logo"></span><b>에셋 정리 도우미</b></div>
+  <div class="top-actions">
+    <button id="btnZip" class="btn" title="zip 파일을 골라서 열기">zip 열기</button>
+    <button id="btnFolder" class="btn" title="압축 푼 폴더를 골라서 열기">폴더 열기</button>
+    <div class="dropdown">
+      <button id="btnRecent" class="btn" title="최근에 연 팩">최근 ▾</button>
+      <div id="recentMenu" class="menu hidden"></div>
+    </div>
+    <div class="dropdown">
+      <button id="btnLib" class="btn" title="보관함: 툴 안에 한 벌 복사해 둔 팩 (다운로드의 원본을 지워도 열림)">보관함 ▾</button>
+      <div id="libMenu" class="menu hidden"></div>
+    </div>
+  </div>
+  <div id="packChip" class="pack-chip hidden" title="팩 요약 보기">
+    <span id="packName"></span><span id="packCount" class="muted"></span>
+  </div>
+  <button id="licChip" class="lic-chip hidden" title="라이선스 요약 보기"></button>
+  <div class="spacer"></div>
+  <button id="btnCompose" class="btn" title="겹치기: 여러 애니메이션·그림을 한 타임라인에 줄로 겹쳐 새 애니메이션 만들기 (다시 누르면 닫기)">🎬 겹치기</button>
+  <button id="btnExport" class="btn primary" disabled title="정리한 결과를 새 폴더로 내보내기">정리해서 내보내기</button>
+  <button id="btnQuit" class="btn ghost" title="툴 끄기">끄기</button>
+</header>
+
+<main id="main">
+  <aside id="left">
+    <div class="left-tabs">
+      <button class="tab on" data-tab="kind">종류별</button>
+      <button class="tab" data-tab="char">캐릭터·동작별</button>
+    </div>
+    <div class="search"><input id="search" type="search" placeholder="이름으로 찾기…"></div>
+    <div id="list" class="list"></div>
+    <div class="left-foot">
+      <label class="chk"><input type="checkbox" id="chkAll" checked> 전부 내보내기에 넣기</label>
+      <label class="chk" title="색·종류 폴더만 다르거나 이름 끝 한 마디(상태)만 다른 UI·낱장 그림을 한 줄로 묶어요"><input type="checkbox" id="chkVariants" checked> 같은 그림 색·상태 묶기</label>
+    </div>
+  </aside>
+
+  <section id="center">
+    <div id="empty" class="empty">
+      <div class="drop-card">
+        <div class="drop-icon"></div>
+        <h1>에셋 팩 zip 을 여기에 끌어다 놓으세요</h1>
+        <p>압축 푼 폴더를 끌어다 놓아도 돼요. 원본 파일은 절대 바꾸지 않아요.</p>
+        <div class="row gap">
+          <button class="btn primary big" id="btnZip2">zip 파일 고르기</button>
+          <button class="btn big" id="btnFolder2">폴더 고르기</button>
+        </div>
+        <div class="path-open">
+          <input id="pathInput" placeholder="또는 경로 붙여넣기 (예: C:\Users\나\Downloads\팩.zip)">
+          <button class="btn" id="btnPath">열기</button>
+        </div>
+        <div id="recentEmpty" class="recent-empty"></div>
+        <div id="libEmpty" class="recent-empty"></div>
+      </div>
+    </div>
+
+    <div id="viewWrap" class="hidden">
+      <div class="toolbar" id="vtools">
+        <div class="seg" id="segMode">
+          <button data-mode="anim" class="on" title="프레임을 하나씩 보며 재생">애니메이션</button>
+          <button data-mode="sheet" title="시트 전체와 칸 나눔 보기">시트 전체</button>
+        </div>
+        <div class="grp">
+          <button class="icon" id="zOut" title="작게 (−)">−</button>
+          <span id="zLabel" class="zlabel">×4</span>
+          <button class="icon" id="zIn" title="크게 (+)">+</button>
+          <button class="btn small" id="zFit" title="창에 맞추기 (0)">맞춤</button>
+        </div>
+        <div class="grp">
+          <label class="muted">배경</label>
+          <select id="bgSel">
+            <option value="checker">바둑판</option>
+            <option value="checker-dark">어두운 바둑판</option>
+            <option value="black">검정</option>
+            <option value="gray">회색</option>
+            <option value="white">흰색</option>
+            <option value="green">초록</option>
+            <option value="magenta">자홍</option>
+          </select>
+        </div>
+        <label class="chk"><input type="checkbox" id="chkGrid" checked> 칸 표시</label>
+        <button class="btn small" id="tFind" title="켜고 그림에서 마음에 드는 부분을 누르면, 같은 그림이 들어 있는 다른 파일을 찾아요 (Alt+클릭으로도 돼요)">🔍 같은 그림 찾기</button>
+        <div class="spacer"></div>
+        <span id="vInfo" class="muted mono"></span>
+      </div>
+      <div id="viewer" class="viewer"></div>
+      <div id="rowBar" class="row-bar hidden"></div>
+      <div class="transport" id="transport">
+        <button class="icon" id="tFirst" title="처음 (Home)">⏮</button>
+        <button class="icon" id="tPrev" title="이전 프레임 (←)">◀</button>
+        <button class="icon play" id="tPlay" title="재생/정지 (스페이스)">▶</button>
+        <button class="icon" id="tNext" title="다음 프레임 (→)">▶▏</button>
+        <button class="icon" id="tLast" title="끝 (End)">⏭</button>
+        <span class="frame-no mono" id="tFrame">1 / 1</span>
+        <input type="range" id="tScrub" min="0" max="0" value="0" class="scrub">
+        <div class="grp">
+          <label class="muted">속도</label>
+          <input type="range" id="tFps" min="1" max="60" value="12">
+          <input type="number" id="tFpsN" min="1" max="120" value="12" class="num"> <span class="muted">FPS</span>
+        </div>
+        <label class="chk" id="tFileTimingWrap" title="Aseprite·GIF 에 저장된 프레임 시간을 그대로 씀"><input type="checkbox" id="tFileTiming" checked> 파일에 적힌 시간</label>
+        <select id="tLoop" title="반복 방식">
+          <option value="loop">반복</option>
+          <option value="once">한 번만</option>
+          <option value="pingpong">왕복</option>
+        </select>
+        <select id="tRange" class="hidden" title="재생할 범위"></select>
+        <label class="chk" title="목록에서 애니메이션을 고르면 바로 재생"><input type="checkbox" id="tAuto" checked> 고르면 바로 재생</label>
+      </div>
+      <div id="film" class="film"></div>
+    </div>
+
+    <div id="otherView" class="other-view hidden"></div>
+  </section>
+
+  <aside id="right">
+    <div id="inspector" class="inspector"></div>
+  </aside>
+</main>
+
+<div id="busy" class="busy hidden">
+  <div class="busy-card" id="busyCard">
+    <div class="spinner"></div>
+    <div class="busy-head"><b id="busyTitle"></b><span id="busyTime"></span></div>
+    <div id="busyText">잠시만요…</div>
+    <div class="bar"><div id="busyBar"></div></div>
+    <ol id="busySteps" class="busy-steps"></ol>
+  </div>
+</div>
+
+<div id="dropOverlay" class="drop-overlay hidden"><div>여기에 놓으면 열려요<br><small>zip 파일 또는 폴더</small></div></div>
+
+<div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+<div id="toasts" class="toasts"></div>
+
+<script type="module" src="/static/js/main.js?v=__VERSION__"></script>
+</body>
+</html>
