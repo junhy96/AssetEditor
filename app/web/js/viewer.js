@@ -31,6 +31,9 @@ export class Viewer {
     this.pickMode = false; // true 면 누른 자리를 onPick 으로 알림 (같은 그림 찾기)
     this.onPick = null;
     this.overlay = null; // (g, r) => 그림 위에 더 그리기 (겹치기: 기준점·고른 조각 상자)
+    this.overlay2 = null; // (g, r) => 그 위에 한 번 더 (판정 박스)
+    this.onion = { on: false, n: 1 }; // 어니언 스킨: 앞(빨강)·뒤(초록) 프레임을 비쳐 보기
+    this._onionCache = new Map();
     this.dragHook = null; // {down(p, e) → true 면 끌기를 가져감, move(p, e), up(p, e)} (겹치기: 조각 옮기기)
     this._tick = this._tick.bind(this);
     this._bind();
@@ -45,6 +48,7 @@ export class Viewer {
   setContent({ anim = null, image = null, cells = null, frames = null, mode = null, keepView = false } = {}) {
     this.stop();
     this.anim = anim;
+    this._onionCache.clear();
     this.sheetImg = image ? { ...image, canvas: toCanvas(image.data, image.w, image.h) } : null;
     this.cells = cells;
     this.frames = frames;
@@ -60,6 +64,7 @@ export class Viewer {
 
   updateAnim(anim, cells, frames) {
     this.anim = anim;
+    this._onionCache.clear();
     this.cells = cells;
     this.frames = frames;
     if (this.frame >= (anim ? anim.count : 1)) this.frame = 0;
@@ -199,6 +204,7 @@ export class Viewer {
         g.fillText(lab, x + 1 + 4 * dpr, y + 1 + fs + 1 * dpr);
       });
     } else if (this.mode === 'anim' && this.anim) {
+      this.drawOnion(g, r);
       g.drawImage(this.anim.canvas(this.frame), r.x, r.y, r.w, r.h);
       if (this.showGrid) {
         g.strokeStyle = 'rgba(255,170,60,.55)';
@@ -213,6 +219,41 @@ export class Viewer {
     }
     this.drawMarks(r);
     if (this.overlay) { try { this.overlay(g, r); } catch (e) { console.error(e); } }
+    if (this.overlay2) { try { this.overlay2(g, r); } catch (e) { console.error(e); } }
+  }
+
+  // 어니언 스킨: 앞 프레임은 빨갛게, 뒤 프레임은 초록으로 옅게 (멀수록 더 옅게). 반복이면 처음·끝이 이어짐
+  onionCanvas(i, color) {
+    const key = i + '|' + color;
+    if (this._onionCache.has(key)) return this._onionCache.get(key);
+    const src = this.anim.canvas(i);
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    const g = c.getContext('2d');
+    g.drawImage(src, 0, 0);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = color;
+    g.globalAlpha = 0.55;
+    g.fillRect(0, 0, c.width, c.height);
+    if (this._onionCache.size > 60) this._onionCache.clear();
+    this._onionCache.set(key, c);
+    return c;
+  }
+  drawOnion(g, r) {
+    if (!this.onion.on || !this.anim || this.anim.layout) return;
+    const n = this.count();
+    if (n < 2) return;
+    const wrap = this.loop !== 'once';
+    for (let d = this.onion.n; d >= 1; d--) {
+      for (const [dir, color] of [[-1, '#ff3b4d'], [1, '#2fd37a']]) {
+        let i = this.frame + dir * d;
+        if (i < 0 || i >= n) { if (!wrap) continue; i = ((i % n) + n) % n; }
+        if (i === this.frame) continue;
+        g.globalAlpha = 0.38 / d;
+        g.drawImage(this.onionCanvas(i, color), r.x, r.y, r.w, r.h);
+      }
+    }
+    g.globalAlpha = 1;
   }
 
   drawMarks(r) {

@@ -102,8 +102,19 @@ export async function spritesMeta({ seed, names, rects, texW, texH, ppu = 100, p
   return textureMeta({ guid: await guidFor(seed), texW, texH, sprites, ppu, pivot, mode: 2 });
 }
 
+// 유니티 .anim 이벤트: [{t: 초, name}] → m_Events (오브젝트의 스크립트에 OnAnimEvent(string) 가 있어야 받음)
+function eventsYaml(events) {
+  if (!events || !events.length) return ['  m_Events: []'];
+  const L = ['  m_Events:'];
+  for (const e of events.slice().sort((a, b) => a.t - b.t)) {
+    L.push(`  - time: ${num(e.t)}`, '    functionName: OnAnimEvent', `    data: ${String(e.name).replace(/[\r\n:#]/g, '_')}`,
+      '    objectReferenceParameter: {fileID: 0}', '    floatParameter: 0', '    intParameter: 0', '    messageOptions: 0');
+  }
+  return L;
+}
+
 // keys: [{t: 초, sprite: 스프라이트 번호}] (마지막 프레임도 제 시간만큼 보이게 끝에 같은 스프라이트 키를 하나 더 둠)
-export function animClip({ name, guid, keys, stop, loop, sampleRate }) {
+export function animClip({ name, guid, keys, stop, loop, sampleRate, events = null }) {
   const ref = id => `{fileID: ${id}, guid: ${guid}, type: 3}`;
   const L = ['%YAML 1.1', '%TAG !u! tag:unity3d.com,2011:', '--- !u!74 &7400000', 'AnimationClip:', '  m_ObjectHideFlags: 0',
     '  m_CorrespondingSourceObject: {fileID: 0}', '  m_PrefabInstance: {fileID: 0}', '  m_PrefabAsset: {fileID: 0}', `  m_Name: ${yname(name)}`,
@@ -121,13 +132,14 @@ export function animClip({ name, guid, keys, stop, loop, sampleRate }) {
     '    m_HasAdditiveReferencePose: 0', `    m_LoopTime: ${loop ? 1 : 0}`, '    m_LoopBlend: 0', '    m_LoopBlendOrientation: 0',
     '    m_LoopBlendPositionY: 0', '    m_LoopBlendPositionXZ: 0', '    m_KeepOriginalOrientation: 0', '    m_KeepOriginalPositionY: 1',
     '    m_KeepOriginalPositionXZ: 0', '    m_HeightFromFeet: 0', '    m_Mirror: 0', '  m_EditorCurves: []', '  m_EulerEditorCurves: []',
-    '  m_HasGenericRootTransform: 0', '  m_HasMotionFloatCurves: 0', '  m_Events: []', '');
+    '  m_HasGenericRootTransform: 0', '  m_HasMotionFloatCurves: 0', ...eventsYaml(events), '');
   return L.join('\n');
 }
 
 // 애니메이션 하나 → {png:{w,h,data}, meta, anim, info}
 // frames: [rgba], durations: [ms], loopMode: 'loop'|'once'|'pingpong', seed: 내보내기 경로(같으면 같은 guid)
-export async function unityFiles({ name, frames, w, h, durations, loopMode = 'loop', pivot = 'center', ppu = 100, seed }) {
+// frameEvents: 프레임마다 이벤트 이름 배열 (주면 .anim 에 이벤트로)
+export async function unityFiles({ name, frames, w, h, durations, loopMode = 'loop', pivot = 'center', ppu = 100, seed, frameEvents = null }) {
   let order = frames.map((_, k) => k);
   if (loopMode === 'pingpong' && frames.length > 2) order = order.concat(order.slice(1, -1).reverse());
   const sheet = packFrames(frames, w, h);
@@ -139,8 +151,13 @@ export async function unityFiles({ name, frames, w, h, durations, loopMode = 'lo
   const same = durations.every(d => Math.abs(d - durations[0]) < 1e-6);
   const sampleRate = same && durations[0] ? Math.max(1, Math.round(1000 / durations[0])) : 60;
   const keys = [];
+  const events = [];
   let t = 0;
-  for (const k of order) { keys.push({ t, sprite: sprites[k].internalID }); t += Math.max(1, durations[k] || 100) / 1000; }
+  order.forEach((k, pos) => {
+    keys.push({ t, sprite: sprites[k].internalID });
+    if (frameEvents && pos < frames.length) for (const nm of frameEvents[k] || []) events.push({ t, name: nm });
+    t += Math.max(1, durations[k] || 100) / 1000;
+  });
   // 유니티는 마지막 키를 한 칸(1/샘플) 동안 보여 주고 끝낸다 → 마지막 프레임이 제 시간만큼 보이게
   // 같은 스프라이트 키를 (끝 - 한 칸)에 하나 더 둔다. 그러면 유니티에서 열어 저장해도 길이가 그대로다.
   const endKey = t - 1 / sampleRate;
@@ -148,8 +165,8 @@ export async function unityFiles({ name, frames, w, h, durations, loopMode = 'lo
   return {
     png: { w: sheet.w, h: sheet.h, data: sheet.data },
     meta: textureMeta({ guid, texW: sheet.w, texH: sheet.h, sprites, ppu, pivot }),
-    anim: animClip({ name, guid, keys, stop: t, loop: loopMode !== 'once', sampleRate }),
-    info: { guid, frames: frames.length, keys: keys.length, seconds: t, sheet: [sheet.w, sheet.h] },
+    anim: animClip({ name, guid, keys, stop: t, loop: loopMode !== 'once', sampleRate, events }),
+    info: { guid, frames: frames.length, keys: keys.length, seconds: t, sheet: [sheet.w, sheet.h], rects: sheet.rects },
   };
 }
 
@@ -204,7 +221,7 @@ export function crc32(str) {
 }
 
 // 스프라이트 바꾸기 줄(곡선)이 여러 개인 애니메이션. curves: [{path, keys:[{t: 초, ref: {fileID, guid}|null(안 보임)}]}]
-export function animClipMulti({ name, curves, stop, loop, sampleRate = 60 }) {
+export function animClipMulti({ name, curves, stop, loop, sampleRate = 60, events = null }) {
   const ref = r => (r ? `{fileID: ${r.fileID}, guid: ${r.guid}, type: 3}` : '{fileID: 0}');
   const L = ['%YAML 1.1', '%TAG !u! tag:unity3d.com,2011:', '--- !u!74 &7400000', 'AnimationClip:', '  m_ObjectHideFlags: 0',
     '  m_CorrespondingSourceObject: {fileID: 0}', '  m_PrefabInstance: {fileID: 0}', '  m_PrefabAsset: {fileID: 0}', `  m_Name: ${yname(name)}`,
@@ -230,8 +247,23 @@ export function animClipMulti({ name, curves, stop, loop, sampleRate = 60 }) {
     '    m_HasAdditiveReferencePose: 0', `    m_LoopTime: ${loop ? 1 : 0}`, '    m_LoopBlend: 0', '    m_LoopBlendOrientation: 0',
     '    m_LoopBlendPositionY: 0', '    m_LoopBlendPositionXZ: 0', '    m_KeepOriginalOrientation: 0', '    m_KeepOriginalPositionY: 1',
     '    m_KeepOriginalPositionXZ: 0', '    m_HeightFromFeet: 0', '    m_Mirror: 0', '  m_EditorCurves: []', '  m_EulerEditorCurves: []',
-    '  m_HasGenericRootTransform: 0', '  m_HasMotionFloatCurves: 0', '  m_Events: []', '');
+    '  m_HasGenericRootTransform: 0', '  m_HasMotionFloatCurves: 0', ...eventsYaml(events), '');
   return L.join('\n');
+}
+
+// 같은 크기 그림들을 칸칸이 모은 시트 + .meta (모든 칸에 같은 기준점 {x,y}=비율, 아래가 0) → 시트·스프라이트 참조·칸 자리
+export async function gridSheet({ seed, frames, w, h, names, pivot, ppu = 100 }) {
+  const sheet = packFrames(frames, w, h);
+  const guid = await guidFor(seed);
+  const sprites = [];
+  for (let k = 0; k < frames.length; k++) {
+    sprites.push({ name: names[k], rect: sheet.rects[k], pivot, internalID: await internalId(`${seed}|${k}`), spriteID: toHex((await digest(`sid|${seed}|${k}`)).slice(0, 16)) });
+  }
+  return {
+    png: { w: sheet.w, h: sheet.h, data: sheet.data }, guid, rects: sheet.rects,
+    meta: textureMeta({ guid, texW: sheet.w, texH: sheet.h, sprites, ppu, pivot }),
+    refs: sprites.map(sp => ({ fileID: sp.internalID, guid })),
+  };
 }
 
 // 시간 구간 목록 → 곡선 키 (같은 그림이 이어지면 키 하나, 마지막 그림이 끝까지 보이게 끝 키 하나 더)

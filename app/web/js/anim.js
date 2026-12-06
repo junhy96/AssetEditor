@@ -361,10 +361,17 @@ export function parseAtlas(text) {
     else if (j.frames && typeof j.frames === 'object') list = Object.entries(j.frames).map(([name, f]) => ({ name, ...f }));
     const frames = list.filter(f => f.frame).map(f => {
       const fr = f.frame, ss = f.spriteSourceSize || { x: 0, y: 0 }, so = f.sourceSize || { w: fr.w, h: fr.h };
-      return { name: f.name, x: fr.x, y: fr.y, w: fr.w, h: fr.h, rotated: !!f.rotated, ox: ss.x || 0, oy: ss.y || 0, sw: so.w || fr.w, sh: so.h || fr.h, dur: f.duration || null };
+      const o = { name: f.name, x: fr.x, y: fr.y, w: fr.w, h: fr.h, rotated: !!f.rotated, ox: ss.x || 0, oy: ss.y || 0, sw: so.w || fr.w, sh: so.h || fr.h, dur: f.duration || null };
+      if (Array.isArray(f.boxes)) o.boxes = f.boxes.map(b => ({ type: b.type === 'atk' ? 'atk' : 'hurt', x: +b.x || 0, y: +b.y || 0, w: Math.max(1, +b.w || 1), h: Math.max(1, +b.h || 1) }));
+      if (Array.isArray(f.events)) o.events = f.events.map(String);
+      if (f.blank) o.empty = true;
+      return o;
     });
     const tags = ((j.meta && j.meta.frameTags) || []).map(tg => ({ name: tg.name, from: tg.from, to: tg.to, direction: tg.direction || 'forward' }));
-    return { frames, tags };
+    // 이 툴(AssetSorter)이 내보낸 JSON: 기준점(칸 안 픽셀)도 읽어서 다시 겹칠 때 자리를 맞춤
+    const meta = j.meta || {};
+    const origin = meta.app === 'AssetSorter' && meta.origin && Number.isFinite(+meta.origin.x) ? { x: +meta.origin.x, y: +meta.origin.y } : null;
+    return { frames, tags, origin, loop: meta.app === 'AssetSorter' ? meta.loop || null : undefined };
   }
   // Sparrow / Starling XML
   const doc = new DOMParser().parseFromString(t, 'application/xml');

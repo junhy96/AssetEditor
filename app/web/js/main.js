@@ -11,6 +11,7 @@ import { ADJ_DEFAULT, adjActive, adjSize, applyAdjust } from './adjust.js';
 import { Viewer } from './viewer.js';
 import { planExport, planUnityProject, runExport, DEFAULT_OPTS, destDir, isAnimRole } from './exporter.js';
 import { Composer, writeComp, frameList } from './compose.js';
+import { HIT, hitAt, hitEdited, hitStore, drawBoxes, boxAt as hitBoxAt, dragBox, hitPanel, evLabel } from './hitbox.js';
 import { encodePNG } from './png.js';
 
 const S = {
@@ -826,8 +827,8 @@ function storeEdit(it) {
   const mine = all[S.pack.name] = all[S.pack.name] || {};
   const e = it.edit;
   record(it);
-  if (!e || (!hasEdit(it) && !e.loop && !e.pivot)) delete mine[it.main.p];
-  else mine[it.main.p] = { adj: e.adj, dur: e.dur, loop: e.loop || null, pivot: e.pivot || null };
+  if (!e || (!hasEdit(it) && !e.loop && !e.pivot && !hitEdited(e))) delete mine[it.main.p];
+  else mine[it.main.p] = { adj: e.adj, dur: e.dur, loop: e.loop || null, pivot: e.pivot || null, hit: hitEdited(e) ? e.hit : null };
   if (!Object.keys(mine).length) delete all[S.pack.name];
   saveEdits();
 }
@@ -1051,6 +1052,11 @@ function makeComposer() {
     openSource: src => openSource(src),
     exportDialog: () => openCompExportDialog(),
     copyClip: cut => copyForCompose(cut),
+    fxOf: src => {
+      if (!S.pack || !src.pack || libNorm(src.pack.source) !== libNorm(S.pack.source)) return undefined;
+      const it = (S.rawItems || []).find(i => i.main && i.main.p === src.p);
+      return it ? hitKindOf(it) === 'atk' : undefined;
+    },
     packCtx: {
       packId: async pack => {
         if (S.pack && pack && libNorm(pack.source) === libNorm(S.pack.source)) return S.pack.id;
@@ -1121,7 +1127,7 @@ async function itemParts(id) {
   const pack = { source: S.pack.source, name: S.pack.name };
   const e = it.edit || {};
   const nm = it.name || it.main.stem;
-  const base = { pack, p: it.main.p, fps: it.fps || 12, pivot: e.pivot || (isAnimRole(it) ? 'bottom' : 'center') };
+  const base = { pack, p: it.main.p, fps: it.fps || 12, pivot: e.pivot || (isAnimRole(it) ? 'bottom' : 'center'), fx: hitKindOf(it) === 'atk' };
   const out = [];
   let def = 0;
   const span = (a, b) => { const o = []; for (let f = a; f <= b; f++) o.push(f); return o; };
@@ -1129,6 +1135,8 @@ async function itemParts(id) {
     if (it.kind === 'sheet') {
       if (it.atlas && !it._atlas) await animFor(it);
       if (it._atlas && it._atlas.frames.length) {
+        // 이 툴이 내보낸 JSON 이면 기준점(origin)을 그대로 붙이는 점으로 (다시 합칠 때 자리가 맞게)
+        if (it._atlas.origin && !e.pivot) base.pivot = { x: it._atlas.origin.x, y: it._atlas.origin.y };
         out.push({ label: `전체 (${it._atlas.frames.length}프레임)`, src: { ...base, kind: 'atlas', atlas: it.atlas, pick: null, label: nm } });
         it._atlas.tags.forEach((t, i) => {
           const idx = span(t.from, t.to);
@@ -1235,6 +1243,7 @@ async function openCompExportDialog(mode = null) {
   const flat = h('input', { type: 'checkbox', checked: localStorage.getItem('assetsorter.compFlat') !== '0' });
   const layers = h('input', { type: 'checkbox', checked: localStorage.getItem('assetsorter.compLayers') !== '0' });
   const ppu = h('input.num', { type: 'number', min: 1, value: opts.ppu || 100, style: { width: '70px' } });
+  const uev = h('input', { type: 'checkbox', checked: !!opts.unityEvents });
   const finalPath = h('div.path');
   const startBtn = h('button.btn.primary', mode === 'unity' ? '유니티 프로젝트에 넣기' : '내보내기 시작');
   const prog = h('div', { style: { display: 'none', marginTop: '14px' } }, h('div.note#exMsg', '준비 중…'), h('div.bar', h('div#exBar')));
@@ -1288,11 +1297,11 @@ async function openCompExportDialog(mode = null) {
   }
   card.append(
     h('h3', { style: { marginTop: '14px', fontSize: '13px' } }, '무엇을 만들까요'),
-    h('label.opt', flat, h('div', '한 장으로 합친 애니메이션', h('small', mode === 'unity'
-      ? '겹친 모습 그대로 프레임을 모은 시트 .png + .anim. 기준점이 유니티 오브젝트 자리예요. 빈 시간은 스프라이트를 비워서 안 보이게 해요.'
-      : '겹친 모습 그대로 이름_frames/ 프레임 PNG + 이름.json(프레임마다 시간·빈 시간·기준점) + _unity/(시트·.meta·.anim).'))),
+    h('label.opt', flat, h('div', '한 장으로 합친 애니메이션', h('small',
+      '겹친 모습 그대로: 이름.png(같은 크기 칸 시트) + 이름.json(프레임마다 시간·판정·이벤트·기준점, Aseprite 와 같은 모양) + 이름.png.meta + 이름.anim. 폴더로든 유니티로든 같은 묶음이고, 이 툴에서 다시 열면 한 애니메이션이 되어 다른 겹치기에 또 넣을 수 있어요. 빈 시간은 유니티에서 스프라이트 None.'))),
     h('label.opt', layers, h('div', '줄 나눈 유니티 프리팹', h('small', '줄마다 자식 오브젝트(SpriteRenderer)를 둔 프리팹 + .anim + .controller. 장면에 끌어다 놓으면 바로 재생되고, 줄마다 따로 숨기거나 옮길 수 있어요. (조각 크기·뒤집기·위치는 그림에 넣어 둬요)'))),
     h('div.row.gap', { style: { margin: '8px 0' } }, 'PPU (1유닛에 들어가는 픽셀 수)', ppu, h('small.muted', '도트 게임은 보통 16·32, 유니티 기본 100')),
+    h('label.chk', { title: '받는 스크립트(OnAnimEvent(string))가 없으면 유니티가 경고해요. 판정·이벤트는 늘 JSON 에 들어가요.' }, uev, '합친 .anim 에 이벤트 넣기 (OnAnimEvent)'),
     prog,
     h('div.modal-foot', h('button.btn', { onclick: closeModal }, '닫기'), startBtn));
   [nameIn, outIn, subIn].forEach(x => x.addEventListener('input', show));
@@ -1318,7 +1327,8 @@ async function openCompExportDialog(mode = null) {
         writeText: async (dst, text) => { await api.postRaw('/api/export/write', new TextEncoder().encode(text), { exportId: eid, dst }); n++; },
         tick: msg => { $('#exMsg').textContent = msg; },
       };
-      const res = await writeComp(composer.anim, { flat: flat.checked, layers: layers.checked, folderExtras: mode !== 'unity', ppu: P }, io);
+      api.post('/api/settings', { options: { ...(S.settings.options || {}), unityEvents: uev.checked } }).then(r => { S.settings = r.settings; }).catch(() => {});
+      const res = await writeComp(composer.anim, { flat: flat.checked, layers: layers.checked, ppu: P, unityEvents: uev.checked }, io);
       if (mode !== 'unity') await io.writeText('_sorted_info.json', JSON.stringify({ tool: 'AssetSorter', kind: 'composition', name: comp.name, date: new Date().toISOString() }, null, 1));
       const end = await api.post('/api/export/end', { exportId: eid });
       $('#exBar').style.width = '100%';
@@ -1660,6 +1670,117 @@ async function memberAnim(m) {
   return animFor(m);
 }
 
+// ------------------------------------------------------------------ 판정 상자·이벤트
+// 기본 종류: 효과(FX)는 공격, 그 밖은 피격. 다시 연 AssetSorter JSON 에 상자가 적혀 있으면 그게 자동값.
+function hitKindOf(it) { return it.group === 'fx' || it.role === 'fx' ? 'atk' : 'hurt'; }
+// 내보낼 때: 애니메이션의 프레임마다 판정
+function hitFrames(it, anim) { const kind = hitKindOf(it), imp = hitImpOf(it, anim); return [...Array(anim.count).keys()].map(k => hitAt(it.edit, anim, k, kind, imp)); }
+function hitImpOf(it, anim) {
+  const fr = it._atlas && it._atlas.frames;
+  if (!fr || !fr.some(f => f.boxes || f.events)) return null;
+  return k => { const f = fr[anim.srcIndex ? anim.srcIndex(k) : k]; return f && (f.boxes || f.events) ? f : null; };
+}
+// 지금 보는 항목·애니메이션 (판정을 그릴 수 있을 때만)
+function hitTarget() {
+  if (S.compMode) return null;
+  const it = S.shown, a = viewer.anim;
+  if (!it || !a || a.layout || viewer.mode !== 'anim' || !EDIT_KINDS.includes(it.kind)) return null;
+  return { it, a, k: viewer.frame, kind: hitKindOf(it), imp: hitImpOf(it, a) };
+}
+// 미리보기 위 판정 그리기 (보통 화면·겹치기 모두)
+function hitOverlay(g, r) {
+  if (!S.showHit) return;
+  if (S.compMode) {
+    const ca = composer.anim;
+    if (!ca || viewer.anim !== ca) return;
+    const hh = ca.hitSeg(viewer.frame);
+    drawBoxes(g, r, hh.boxes, { ox: ca.ox, oy: ca.oy, events: hh.events });
+    return;
+  }
+  const T = hitTarget();
+  if (!T) return;
+  const hh = hitAt(T.it.edit, T.a, T.k, T.kind, T.imp);
+  drawBoxes(g, r, hh.boxes, { sel: S.inspTab === 'hit' ? (S.hitSel ?? -1) : -1, events: hh.events });
+}
+// 판정 탭이면 미리보기에서 상자를 끌어 고침
+function hitMode() {
+  const editing = !S.compMode && S.inspTab === 'hit' && !!hitTarget();
+  if (editing) { S.showHit = true; $('#chkHit').checked = true; }
+  if (S.compMode) return;
+  viewer.dragHook = editing ? {
+    down: p => {
+      const T = hitTarget();
+      if (!T) return false;
+      viewer.stop();
+      const boxes = hitAt(T.it.edit, T.a, T.k, T.kind, T.imp).boxes.map(b => ({ ...b }));
+      const hit = hitBoxAt(boxes, p.x, p.y, viewer.zoom);
+      if (!hit) return false;
+      S.hitSel = hit.i;
+      S._hitDrag = { T, boxes, i: hit.i, mode: hit.mode, b0: { ...boxes[hit.i] }, p0: p, moved: false };
+      viewer.draw();
+      return true;
+    },
+    move: p => {
+      const d = S._hitDrag;
+      if (!d) return;
+      const dx = p.x - d.p0.x, dy = p.y - d.p0.y;
+      if (!d.moved && Math.abs(dx) + Math.abs(dy) < 0.5) return;
+      d.moved = true;
+      d.boxes[d.i] = dragBox(d.b0, d.mode, dx, dy);
+      // 끄는 동안만 임시로 보여 줌
+      const H = hitStore(editOf(d.T.it));
+      H.boxes[d.T.a.srcIndex ? d.T.a.srcIndex(d.T.k) : d.T.k] = d.boxes;
+      viewer.draw();
+    },
+    up: () => {
+      const d = S._hitDrag;
+      S._hitDrag = null;
+      if (d && d.moved) { storeEdit(d.T.it); refreshHitPanel(); markTimelineHits(); } else refreshHitPanel();
+    },
+  } : null;
+}
+function setHitBoxes(it, a, k, boxes) {
+  const H = hitStore(editOf(it));
+  H.boxes[a.srcIndex ? a.srcIndex(k) : k] = boxes.map(b => ({ type: b.type, x: b.x, y: b.y, w: b.w, h: b.h }));
+  storeEdit(it);
+  viewer.draw(); refreshHitPanel(); markTimelineHits();
+}
+function hitPanelFor(it) {
+  const T = hitTarget();
+  if (!T || T.it !== it) return [h('div.note', '애니메이션을 "애니메이션" 보기로 고르면 프레임마다 판정을 볼 수 있어요. (색 모두·모든 줄 함께 보기에서는 안 돼요)')];
+  const src = T.a.srcIndex ? T.a.srcIndex(T.k) : T.k;
+  return hitPanel({
+    it, anim: T.a, k: T.k, kind: T.kind, imp: T.imp, selBox: S.hitSel ?? -1,
+    setSel: i => { S.hitSel = i; viewer.draw(); refreshHitPanel(); },
+    setBoxes: boxes => setHitBoxes(it, T.a, T.k, boxes),
+    setEvents: evs => { hitStore(editOf(it)).events[src] = evs.slice(); storeEdit(it); viewer.draw(); refreshHitPanel(); markTimelineHits(); },
+    resetBoxes: () => { delete hitStore(editOf(it)).boxes[src]; storeEdit(it); viewer.draw(); refreshHitPanel(); markTimelineHits(); },
+    resetEvents: () => { delete hitStore(editOf(it)).events[src]; storeEdit(it); viewer.draw(); refreshHitPanel(); markTimelineHits(); },
+    resetAll: () => { if (!confirm('이 애니메이션의 판정·이벤트를 모두 자동으로 되돌릴까요?')) return; const H = hitStore(editOf(it)); H.boxes = {}; H.events = {}; storeEdit(it); viewer.draw(); renderInspector(); markTimelineHits(); },
+    setAuto: v => { const H = hitStore(editOf(it)); if (v) H.auto = v; else delete H.auto; storeEdit(it); viewer.draw(); renderInspector(); markTimelineHits(); },
+    goFrame: j => { viewer.stop(); viewer.setFrame(j); },
+  });
+}
+function refreshHitPanel() {
+  const p = $('#hitPanel');
+  const t = editTarget();
+  if (p && t) p.replaceChildren(...hitPanelFor(t));
+}
+// 타임라인 칸에 이벤트(▲)·고친 판정(✎) 표시
+function markTimelineHits() {
+  const film = $('#film');
+  if (!film.classList.contains('timeline2')) return;
+  const T = hitTarget();
+  film.querySelectorAll('.tl-ev').forEach(e => e.remove());
+  if (!T) return;
+  film.querySelectorAll('.fr').forEach((fr, k) => {
+    if (k >= T.a.count) return;
+    const x = hitAt(T.it.edit, T.a, k, T.kind, T.imp);
+    if (!x.events.length && !x.editedBoxes) return;
+    fr.append(h('span.tl-ev', { title: x.events.map(evLabel).join(', ') + (x.editedBoxes ? ' (판정 고침)' : '') }, (x.events.length ? '▲' + x.events.map(evLabel).join('·') : '') + (x.editedBoxes ? ' ✎' : '')));
+  });
+}
+
 // ------------------------------------------------------------------ 되돌리기 (Ctrl+Z) · 다시 하기 (Ctrl+Shift+Z / Ctrl+Y)
 // 항목마다 "마지막으로 본 상태"를 들고 있다가, 고친 뒤(storeEdit·storeFix·이름·종류·내보내기 체크) 바뀐 것만 한 걸음으로 쌓는다.
 // 같은 항목을 0.8초 안에 잇달아 고치면(숫자 칸 입력·슬라이더) 한 걸음으로 합치고, 묶음 전부 바꾸기는 undoBatch 로 한 걸음.
@@ -1728,9 +1849,17 @@ async function undoApp(redo = false) {
     }
   } finally { U.muted = false; }
   to.push({ t: 0, items: back });
+  // 보던 프레임·재생 상태는 그대로 (판정을 프레임마다 고치다 되돌려도 그 자리에)
+  const fr = viewer.frame, wasPlaying = viewer.playing;
   renderList();
   renderInspector();
-  if (S.shown) await renderCenter(S.variant || S.shown);
+  if (S.shown) {
+    await renderCenter(S.variant || S.shown);
+    viewer.stop();
+    if (fr < viewer.count()) viewer.setFrame(fr);
+    if (wasPlaying) viewer.play();
+    if (S.inspTab === 'hit') refreshHitPanel();
+  }
   toast(`${redo ? '다시 했어요' : '되돌렸어요'}${step.items.length > 1 ? ` (${step.items.length}개)` : ''}`, 'info', 1500);
 }
 
@@ -2407,6 +2536,7 @@ function buildTimeline(anim, tok, it) {
   // 고른 프레임 표시 (다른 항목이면 고르기를 풂)
   if (S.fsel && (S.fsel.it !== it || S.fsel.n !== anim.count)) S.fsel = null;
   paintFrameSel();
+  markTimelineHits();
   if (anim.count > n) inner.append(h('div.muted', { style: { position: 'absolute', left: (W - 36) + 'px', top: '24px' } }, `… 외 ${anim.count - n}개`));
 }
 // 보통 타임라인 프레임 고르기: 그냥 누르면 하나, Shift = 앞에 누른 데서 여기까지, Ctrl = 하나씩 넣고 빼기
@@ -2480,6 +2610,8 @@ function updateTransport() {
 
 function onViewerEvent(what) {
   if (S.compMode && (what === 'frame' || what === 'play' || what === 'content')) composer.onFrame();
+  if (!S.compMode && (what === 'frame' || what === 'content') && S.inspTab === 'hit') { S.hitSel = -1; if (!viewer.playing) refreshHitPanel(); }
+  if (what === 'content') { hitMode(); setTimeout(markTimelineHits, 0); }
   if (what === 'frame' || what === 'play' || what === 'content') updateTransport();
   if (what === 'frame' && S.shown && S.shown.kind === 'objects') updateVInfo();
   if (what === 'zoom') {
@@ -2588,9 +2720,16 @@ function renderInspector() {
   if (!S.sel) { box.append(...summaryPanel()); return; }
   const t = editTarget();
   if (t) {
-    const tab = S.inspTab === 'edit' ? 'edit' : 'info';
-    const btn = (key, label) => h('button' + (tab === key ? '.on' : ''), { onclick: () => { S.inspTab = key; renderInspector(); } }, label);
-    box.append(h('div.insp-tabs', btn('info', '정보'), btn('edit', t.kind === 'single' ? '효과' : '시간·효과'), hasEdit(t) ? h('span.badge.edited', '고침') : null));
+    const hitOk = t.kind !== 'single';
+    const tab = S.inspTab === 'edit' ? 'edit' : (S.inspTab === 'hit' && hitOk ? 'hit' : 'info');
+    const btn = (key, label) => h('button' + (tab === key ? '.on' : ''), { onclick: () => { S.inspTab = key; renderInspector(); hitMode(); viewer.draw(); } }, label);
+    box.append(h('div.insp-tabs', btn('info', '정보'), btn('edit', t.kind === 'single' ? '효과' : '시간·효과'), hitOk ? btn('hit', '판정') : null,
+      hasEdit(t) ? h('span.badge.edited', '고침') : null, t.edit && hitEdited(t.edit) ? h('span.badge.edited', '판정 고침') : null));
+    if (tab === 'hit') {
+      if (t !== S.sel) box.append(h('div.note', `묶음 안의 지금 보는 파일을 고쳐요: `, h('b', t.main.p.split('/').slice(-2).join('/'))));
+      box.append(h('div#hitPanel', ...hitPanelFor(t)));
+      return;
+    }
     if (tab === 'edit') {
       if (t !== S.sel) box.append(h('div.note', `묶음 안의 지금 보는 파일을 고쳐요: `, h('b', t.main.p.split('/').slice(-2).join('/'))));
       box.append(h('div#editPanel', ...editPanel(t)));
@@ -3464,6 +3603,8 @@ async function openUnityDialog(preset = '') {
     c.skipped ? h('div.muted', { style: { marginTop: '4px' } }, `안 넣는 것 ${c.skipped}개 (소개 그림·원본 편집 파일 등)`) : null);
   const audio = h('input', { type: 'checkbox', checked: opts.unityAudio !== false });
   audio.addEventListener('change', () => { opts.unityAudio = audio.checked; });
+  const uev = h('input', { type: 'checkbox', checked: !!opts.unityEvents });
+  uev.addEventListener('change', () => { opts.unityEvents = uev.checked; });
   const ppu = h('input.num', { type: 'number', min: 1, value: opts.ppu || 100, style: { width: '70px' } });
   ppu.addEventListener('input', () => { const v = Math.round(+ppu.value); if (v > 0) opts.ppu = v; });
   const startBtn = h('button.btn.primary', '유니티 프로젝트에 넣기');
@@ -3479,6 +3620,7 @@ async function openUnityDialog(preset = '') {
     info, finalPath,
     h('div.row.gap', { style: { margin: '8px 0' } }, 'PPU (1유닛에 들어가는 픽셀 수)', ppu, h('small.muted', '도트 게임은 보통 16·32, 유니티 기본 100')),
     h('label.chk', audio, '소리·폰트도 넣기'),
+    h('label.chk', { title: '판정 탭의 이벤트를 .anim 이벤트로. 받는 스크립트(OnAnimEvent(string))가 없으면 유니티가 경고해요. 판정·이벤트는 늘 시트 옆 JSON 에 들어가요.' }, uev, '.anim 에 이벤트 넣기 (OnAnimEvent)'),
     h('h3', { style: { marginTop: '12px', fontSize: '13px' } }, '넣을 것'), sum,
     prog,
     h('div.modal-foot', h('button.btn', { onclick: closeModal }, '닫기'), startBtn));
@@ -3494,7 +3636,7 @@ async function openUnityDialog(preset = '') {
     delete saveOpts.unityProject; delete saveOpts.overwrite;
     api.post('/api/settings', { options: saveOpts }).then(r => { S.settings = r.settings; }).catch(() => {});
     try {
-      const res = await runExport(S, planUnityProject(S, opts), opts, '', safeName(nameIn.value), { animFor, animFull, sheetRowAnim, getAseDoc, aseDefaults, wrapEdit, unityParts, editedImageOf }, (fr, msg) => {
+      const res = await runExport(S, planUnityProject(S, opts), opts, '', safeName(nameIn.value), { animFor, animFull, sheetRowAnim, getAseDoc, aseDefaults, wrapEdit, unityParts, editedImageOf, hitFrames }, (fr, msg) => {
         $('#exBar').style.width = Math.round(fr * 100) + '%';
         if (msg) $('#exMsg').textContent = msg;
       });
@@ -3567,6 +3709,7 @@ function openExportDialog() {
       p.addEventListener('input', () => { const v = Math.round(+p.value); if (v > 0) opts.ppu = v; });
       return h('div.row.gap', { style: { marginLeft: '26px', marginBottom: '6px' } }, '유니티 PPU (1유닛에 들어가는 픽셀 수)', p, h('small.muted', '도트 게임은 보통 16·32, 유니티 기본 100'));
     })(),
+    opt('unityEvents', '유니티 .anim 에 이벤트 넣기', '판정 탭의 이벤트(타격 등)를 .anim 이벤트로 넣어요. 그 오브젝트의 스크립트에 OnAnimEvent(string) 함수가 있어야 받아요(없으면 유니티가 경고). 판정·이벤트는 켜든 끄든 시트 옆 JSON 에 늘 들어가요.'),
     opt('writeInfo', '정리 정보 파일(_sorted_info.json) 쓰기', '프레임 크기·수·속도·태그를 적어 둬요. 나중에 유니티 가져오기 스크립트에서 쓸 수 있어요.'),
     h('div.note', '라이선스·읽어보기 문서는 항상 _license 폴더에 같이 복사하고, 요약을 README_정리.txt 에 적어요.'),
     h('label.chk', { style: { marginTop: '6px' } }, over, '같은 이름 폴더가 이미 있으면 덮어쓰기 (이 툴이 만든 폴더일 때만, 아니면 새 이름)'),
@@ -3586,7 +3729,7 @@ function openExportDialog() {
     api.post('/api/settings', { outDir: outIn.value, options: saveOpts }).then(r => { S.settings = r.settings; }).catch(() => {});
     const plan = planExport(S, opts);
     try {
-      const res = await runExport(S, plan, opts, outIn.value, safeName(nameIn.value), { animFor, animFull, sheetRowAnim, getAseDoc, aseDefaults, wrapEdit, unityParts, editedImageOf }, (fr, msg) => {
+      const res = await runExport(S, plan, opts, outIn.value, safeName(nameIn.value), { animFor, animFull, sheetRowAnim, getAseDoc, aseDefaults, wrapEdit, unityParts, editedImageOf, hitFrames }, (fr, msg) => {
         $('#exBar').style.width = Math.round(fr * 100) + '%';
         if (msg) $('#exMsg').textContent = msg;
       });
@@ -3681,6 +3824,18 @@ function bindViewerControls() {
   $('#zFit').onclick = () => { viewer.fit(); viewer.draw(); };
   $('#bgSel').onchange = e => viewer.setBg(e.target.value);
   $('#chkGrid').onchange = e => { viewer.showGrid = e.target.checked; viewer.draw(); };
+  // 어니언 스킨 (켜고 끈 것·앞뒤 몇 프레임을 기억)
+  const on = $('#chkOnion'), onN = $('#onionN');
+  on.checked = localStorage.getItem('assetsorter.onion') === '1';
+  onN.value = localStorage.getItem('assetsorter.onionN') || '1';
+  viewer.onion = { on: on.checked, n: +onN.value };
+  on.onchange = () => { viewer.onion.on = on.checked; localStorage.setItem('assetsorter.onion', on.checked ? '1' : '0'); viewer.draw(); };
+  onN.onchange = () => { viewer.onion.n = +onN.value; localStorage.setItem('assetsorter.onionN', onN.value); viewer._onionCache.clear(); if (!on.checked) { on.checked = true; on.onchange(); } else viewer.draw(); };
+  // 판정 보기
+  const hb = $('#chkHit');
+  hb.checked = S.showHit = localStorage.getItem('assetsorter.showHit') === '1';
+  viewer.overlay2 = hitOverlay;
+  hb.onchange = () => { S.showHit = hb.checked; localStorage.setItem('assetsorter.showHit', hb.checked ? '1' : '0'); viewer.draw(); };
   $('#tPlay').onclick = () => viewer.toggle();
   $('#tPrev').onclick = () => { viewer.stop(); viewer.setFrame(viewer.frame - 1); };
   $('#tNext').onclick = () => { viewer.stop(); viewer.setFrame(viewer.frame + 1); };
@@ -3765,6 +3920,8 @@ function bindKeys() {
     else if (k === '-' || k === '_') viewer.zoomStep(-1);
     else if (k === '0') { viewer.fit(); viewer.draw(); }
     else if (k === 'g' || k === 'G') { const c = $('#chkGrid'); c.checked = !c.checked; viewer.showGrid = c.checked; viewer.draw(); }
+    else if ((k === 'o' || k === 'O') && !e.ctrlKey && !e.metaKey) { const c = $('#chkOnion'); c.checked = !c.checked; c.onchange(); }
+    else if ((k === 'h' || k === 'H') && !e.ctrlKey && !e.metaKey) { const c = $('#chkHit'); c.checked = !c.checked; c.onchange(); }
     else if (k === 'Tab' && !$('#segMode').classList.contains('hidden')) {
       e.preventDefault();
       const next = viewer.mode === 'anim' ? 'sheet' : 'anim';

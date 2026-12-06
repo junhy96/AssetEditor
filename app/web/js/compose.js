@@ -11,7 +11,8 @@ import { SheetAnim, SeqAnim, AseAnim, DecodedAnim, AtlasAnim, StillAnim, EditedA
 import { AseDoc } from './aseprite.js';
 import { crop } from './png.js';
 import { adjActive, adjSize, applyAdjust } from './adjust.js';
-import { spriteSheet, keysFromSegments, animClipMulti, guidFor, nativeMeta, prefabMeta, controllerYaml, prefabYaml, yname } from './unity.js';
+import { spriteSheet, gridSheet, keysFromSegments, animClipMulti, guidFor, nativeMeta, prefabMeta, controllerYaml, prefabYaml, yname } from './unity.js';
+import { hitAt, atlasJSON, evLabel } from './hitbox.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const r3 = x => Math.round(x * 1000) / 1000;
@@ -24,6 +25,8 @@ export function newTrack(name) { return { id: uid(), name: name || '줄', visibl
 export function newClip(src, start = 0) { return { id: uid(), src, start: Math.max(0, Math.round(start)), x: 0, y: 0, scale: 1, flipX: false, repeat: 1, pivot: null, hold: 500 }; }
 // 한 장 그림(프레임 1개)은 보이는 시간을 조각마다 정한다 (기본 0.5초)
 export const isStill = L => !!L && L.ms.length === 1;
+// 조각의 기본 판정 종류: 효과(FX)에서 온 조각은 공격, 그 밖은 피격 (같은 그림을 여러 조각이 같이 읽어도 조각마다)
+export const clipHitKind = c => (c.src && c.src.fx ? 'atk' : 'hurt');
 // 조각이 실제로 쓰는 프레임 차례: ks = 원래 프레임 번호, ms = 프레임마다 시간 (조각에서 뺀 프레임은 빠지고, 조각에서 고친 시간이 먼저)
 export function clipSeq(c, L) {
   if (isStill(L)) { const T = Math.max(10, +c.hold || 500); return { ks: [0], ms: [T], cum: [0, T], total: T }; }
@@ -59,7 +62,7 @@ export class SourceStore {
   async _load(src) {
     const pid = await this.ctx.packId(src.pack);
     const edit = this.ctx.edit(src.pack.name, src.p) || null;
-    let anim;
+    let anim, atlasFrames = null;
     if (src.kind === 'still' || src.kind === 'object') {
       let img = await getRGBA(pid, src.p);
       if (src.kind === 'object' && src.box) { const b = src.box; img = { w: b.w, h: b.h, data: crop(img.data, img.w, img.h, b.x, b.y, b.w, b.h) }; }
@@ -73,6 +76,7 @@ export class SourceStore {
         if (!this.atlas.has(ak)) this.atlas.set(ak, api.get('/api/text', { pack: pid, path: src.atlas }).then(r => parseAtlas(r.text)));
         const at = await this.atlas.get(ak);
         base = new AtlasAnim(await getRGBA(pid, src.p), at.frames, src.pick || null);
+        if (at.frames.some(f => f.boxes || f.events)) atlasFrames = at.frames;
       } else if (src.kind === 'sequence') {
         base = new SeqAnim(await Promise.all(src.files.map(p => getRGBA(pid, p))), src.files.map(p => p.split('/').pop()));
       } else if (src.kind === 'aseprite') {
@@ -94,7 +98,8 @@ export class SourceStore {
     const ms = [...Array(anim.count).keys()].map(k => (anim.customDuration && anim.customDuration(k)) || anim.duration(k) || 1000 / fps);
     const cum = [0];
     for (const d of ms) cum.push(cum[cum.length - 1] + d);
-    return { src, anim, ms, cum, total: cum[cum.length - 1], w: anim.w, h: anim.h, pivot: src.pivot || 'center' };
+    const imp = atlasFrames ? (k => { const f = atlasFrames[anim.srcIndex(k)]; return f && (f.boxes || f.events) ? f : null; }) : null;
+    return { src, anim, ms, cum, total: cum[cum.length - 1], w: anim.w, h: anim.h, pivot: src.pivot || 'center', edit, imp, hitKind: src.fx ? 'atk' : 'hurt' };
   }
 }
 
@@ -115,7 +120,9 @@ export class CompAnim {
   clipRect(c, L) {
     const s = c.scale > 0 ? c.scale : 1;
     const w = Math.max(1, Math.round(L.w * s)), hh = Math.max(1, Math.round(L.h * s));
-    const ax = Math.round(w / 2), ay = this.pivotOf(c, L) === 'bottom' ? hh : Math.round(hh / 2);
+    const pv = this.pivotOf(c, L);
+    let ax, ay;
+    if (pv && typeof pv === 'object') { ax = Math.round(pv.x * s); ay = Math.round(pv.y * s); } else { ax = Math.round(w / 2); ay = pv === 'bottom' ? hh : Math.round(hh / 2); }
     return { x: Math.round(c.x) - ax, y: Math.round(c.y) - ay, w, h: hh };
   }
   // 조각의 프레임 차례 (만들 때마다 한 번만 셈)
@@ -175,6 +182,31 @@ export class CompAnim {
   // 시각 t 에 조각이 보여 줄 원래 프레임 번호 (안 보이면 -1)
   frameAt(c, L, t) { const s = this.slotAt(c, L, t); return s ? s.k : -1; }
   segMid(i) { const s = this.segs[i]; return s ? s.t + s.d / 2 : 0; }
+  // 구간 i 의 판정 {boxes: [기준점 기준 화면 좌표], events}. 줄의 "판정" 이 공격/피격이면 그 줄 상자를 그 종류로, 없음이면 뺌.
+  hitSeg(i) {
+    const out = { boxes: [], events: [] };
+    const sg = this.segs[i];
+    if (!sg) return out;
+    const tm = this.segMid(i);
+    for (const tr of this.comp.tracks) {
+      if (!tr.visible || tr.hit === 'none') continue;
+      for (const c of tr.clips) {
+        const L = this.store.get(c.src);
+        if (!L) continue;
+        const sl = this.slotAt(c, L, tm);
+        if (!sl) continue;
+        const force = tr.hit === 'atk' || tr.hit === 'hurt' ? tr.hit : null;
+        const hh = hitAt(L.edit, L.anim, sl.k, force || clipHitKind(c), force ? null : L.imp);
+        const r = this.clipRect(c, L), sx = r.w / L.w, sy = r.h / L.h;
+        for (const b of hh.boxes) {
+          const bx = c.flipX ? L.w - (b.x + b.w) : b.x;
+          out.boxes.push({ type: force || b.type, x: Math.round(r.x + bx * sx), y: Math.round(r.y + b.y * sy), w: Math.max(1, Math.round(b.w * sx)), h: Math.max(1, Math.round(b.h * sy)) });
+        }
+        if (sl.t0 >= sg.t - 0.5 && sl.t0 < sg.t + 0.5) for (const e of hh.events) if (!out.events.includes(e)) out.events.push(e);
+      }
+    }
+    return out;
+  }
   indexAt(t) {
     let lo = 0, hi = this.count - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this.segs[m].t <= t + 1e-6) lo = m; else hi = m - 1; }
@@ -319,30 +351,33 @@ export async function writeComp(ca, opts, io) {
     const F = flattenComp(ca);
     if (!F.frames.length) notes.push('보이는 그림이 하나도 없어서 합친 애니메이션은 안 만들었어요.');
     else {
-      const named = F.frames.map((d, k) => ({ w: F.w, h: F.h, data: d, name: `${nm}_${k}`, pivot: { x: F.origin.x / F.w, y: (F.h - F.origin.y) / F.h } }));
-      if (opts.folderExtras) {
-        const width = Math.max(3, String(F.frames.length - 1).length);
-        for (let k = 0; k < F.frames.length; k++) await io.writePNG(`${nm}_frames/${nm}_${String(k).padStart(width, '0')}.png`, F.w, F.h, F.frames[k]);
-        const info = {
-          tool: 'AssetSorter', kind: 'layered-animation', name: comp.name, frameSize: [F.w, F.h],
-          origin: F.origin, originNote: '기준점(0,0)이 프레임 안 어디인지 (왼쪽 위에서 픽셀)', loop: comp.loop || 'loop',
-          totalMs: Math.round(F.end * 1000) / 1000,
-          timeline: F.seq.map(s => ({ startMs: r3(s.t), ms: r3(s.d), frame: s.f >= 0 ? `${nm}_frames/${nm}_${String(s.f).padStart(width, '0')}.png` : null })),
-          composition: comp,
-        };
-        await io.writeText(`${nm}.json`, JSON.stringify(info, null, 1));
-        files.push(`${nm}_frames/`, `${nm}.json`);
-      }
-      const dir = base + (opts.folderExtras ? '_unity/' : '');
-      const sh = await spriteSheet({ seed: `${io.seed}|${dir}${nm}`, frames: named, ppu });
+      const dir = base;
+      const pivot = { x: F.origin.x / F.w, y: (F.h - F.origin.y) / F.h };
+      // 빈 시간이 있으면 투명한 칸 하나를 시트 끝에 (JSON 에서 그 구간이 가리킬 칸. 유니티 .anim 에서는 스프라이트 None)
+      const blankAt = F.seq.some(s => s.f < 0) ? F.frames.length : -1;
+      const cells = blankAt >= 0 ? [...F.frames, new Uint8ClampedArray(F.w * F.h * 4)] : F.frames;
+      const sh = await gridSheet({ seed: `${io.seed}|${dir}${nm}`, frames: cells, w: F.w, h: F.h, names: cells.map((_, k) => (k === blankAt ? `${nm}_blank` : `${nm}_${k}`)), pivot, ppu });
       await io.writePNG(`${dir}${nm}.png`, sh.png.w, sh.png.h, sh.png.data);
       await io.writeText(`${dir}${nm}.png.meta`, sh.meta);
+      // 구간마다 판정·이벤트 (기준점 기준 → 칸 왼쪽 위 기준)
+      const hits = ca.segs.map((_, i) => ca.hitSeg(i));
+      const entries = F.seq.map((sq, i) => ({
+        rect: sh.rects[sq.f >= 0 ? sq.f : blankAt], ms: sq.d, blank: sq.f < 0,
+        boxes: (hits[i] ? hits[i].boxes : []).map(b => ({ type: b.type, x: b.x + F.origin.x, y: b.y + F.origin.y, w: b.w, h: b.h })),
+        events: hits[i] ? hits[i].events : [],
+      }));
+      const json = atlasJSON({ name: nm, image: `${nm}.png`, sheetW: sh.png.w, sheetH: sh.png.h, frameW: F.w, frameH: F.h, entries, origin: F.origin, loop: comp.loop || 'loop' });
+      json.meta.composition = comp.name;
+      await io.writeText(`${dir}${nm}.json`, JSON.stringify(json, null, 1));
       const keys = keysFromSegments(F.seq.map(s => ({ t: s.t, ref: s.f >= 0 ? sh.refs[s.f] : null })), F.end);
+      const events = opts.unityEvents ? entries.flatMap((e, i) => e.events.map(name => ({ t: F.seq[i].t / 1000, name }))) : null;
       const clipGuid = await guidFor(`${io.seed}|${dir}${nm}.anim`);
-      await io.writeText(`${dir}${nm}.anim`, animClipMulti({ name: nm, curves: [{ path: '', keys }], stop: F.end / 1000, loop }));
+      await io.writeText(`${dir}${nm}.anim`, animClipMulti({ name: nm, curves: [{ path: '', keys }], stop: F.end / 1000, loop, events }));
       await io.writeText(`${dir}${nm}.anim.meta`, nativeMeta(clipGuid, 7400000));
-      files.push(`${dir}${nm}.png`, `${dir}${nm}.anim`);
-      if (F.seq.some(s => s.f < 0)) notes.push('빈 시간(아무것도 안 나오는 구간)은 유니티에서 스프라이트를 비워서(None) 안 보이게 했어요.');
+      files.push(`${dir}${nm}.png`, `${dir}${nm}.json`, `${dir}${nm}.anim`);
+      if (blankAt >= 0) notes.push('빈 시간(아무것도 안 나오는 구간)은 유니티에서 스프라이트를 비워서(None) 안 보이게 했어요. JSON 에서는 투명한 칸을 가리켜요.');
+      const nev = entries.reduce((n, e) => n + e.events.length, 0), nbox = entries.reduce((n, e) => n + e.boxes.length, 0);
+      notes.push(`${nm}.json 에 프레임 ${entries.length}개(시간 포함)·판정 상자 ${nbox}개·이벤트 ${nev}개·기준점을 적었어요. 이 폴더를 이 툴에서 다시 열면 그대로 한 애니메이션이 되고, 겹치기에 넣으면 기준점·판정까지 따라와요.` + (nev && !opts.unityEvents ? ' (유니티 .anim 이벤트는 꺼 둠)' : ''));
     }
   }
   if (opts.layers) {
@@ -350,7 +385,7 @@ export async function writeComp(ca, opts, io) {
     const parts = layerParts(ca).filter(p => p.frames.length);
     if (!parts.length) notes.push('보이는 줄에 그림이 없어서 프리팹은 안 만들었어요.');
     else {
-      const dir = base + (opts.folderExtras ? '_unity/' : '') + `${nm}_layers/`;
+      const dir = base + `${nm}_layers/`;
       const curves = [], children = [];
       for (const p of parts) {
         const sh = await spriteSheet({ seed: `${io.seed}|${dir}${p.name}`, frames: p.frames.map((f, k) => ({ ...f, name: `${p.name}_${k}` })), ppu });
@@ -450,6 +485,8 @@ export class Composer {
     if (this._snap === null) this.resetHistory();
     const v = this.d.viewer;
     v.stop();
+    // 예전에 넣은 조각은 효과인지(판정 종류) 모를 수 있어서, 지금 열린 팩에 그 파일이 있으면 채워 둠
+    for (const t of this.comp.tracks) for (const c of t.clips) if (c.src.fx === undefined && this.d.fxOf) { const v = this.d.fxOf(c.src); if (v !== undefined) c.src.fx = v; }
     const srcs = this.comp.tracks.flatMap(t => t.clips.map(c => c.src));
     if (srcs.some(s => !this.store.get(s) && !this.store.error(s))) {
       this.d.film.textContent = '';
@@ -806,6 +843,10 @@ export class Composer {
             }
           }
           if (w >= 16) cell.append(h('span.n', k + 1));
+          if (tr.hit !== 'none') {
+            const ev = hitAt(L.edit, L.anim, k, clipHitKind(c), L.imp).events;
+            if (ev.length && w >= 10) cell.append(h('span.tl-ev', { title: ev.map(evLabel).join(', ') }, '▲' + (w >= 40 ? ev.map(evLabel).join('·') : '')));
+          }
           blk.append(cell);
         }
       }
@@ -1084,7 +1125,7 @@ export class Composer {
     const flip = h('input', { type: 'checkbox', checked: !!c.flipX });
     flip.addEventListener('change', () => { c.flipX = flip.checked; this.changed(); });
     const piv = h('select',
-      h('option', { value: '', selected: !c.pivot }, `원래대로 (${L && L.pivot === 'bottom' ? '발밑' : '가운데'})`),
+      h('option', { value: '', selected: !c.pivot }, `원래대로 (${L && typeof L.pivot === 'object' ? '파일에 적힌 기준점' : L && L.pivot === 'bottom' ? '발밑' : '가운데'})`),
       h('option', { value: 'bottom', selected: c.pivot === 'bottom' }, '발밑 (아래 가운데)'),
       h('option', { value: 'center', selected: c.pivot === 'center' }, '가운데'));
     piv.addEventListener('change', () => { c.pivot = piv.value || null; this.changed(); });
@@ -1173,8 +1214,15 @@ export class Composer {
     op.addEventListener('input', () => { tr.opacity = +op.value; opv.textContent = `${tr.opacity}%`; this.anim.reset(); this.d.viewer.draw(); this.changedSoon(); });
     const bl = h('select', h('option', { value: 'normal', selected: tr.blend !== 'add' }, '보통'), h('option', { value: 'add', selected: tr.blend === 'add' }, '더하기 (빛·불꽃이 밝게)'));
     bl.addEventListener('change', () => { tr.blend = bl.value; this.changed(); });
+    const hs = h('select',
+      h('option', { value: '', selected: !tr.hit || tr.hit === 'auto' }, '원래 항목 따라 (효과 = 공격, 그 밖 = 피격)'),
+      h('option', { value: 'atk', selected: tr.hit === 'atk' }, '이 줄은 공격'),
+      h('option', { value: 'hurt', selected: tr.hit === 'hurt' }, '이 줄은 피격'),
+      h('option', { value: 'none', selected: tr.hit === 'none' }, '판정 없음'));
+    hs.addEventListener('change', () => { tr.hit = hs.value || null; this.changed(); });
     out.push(h('div.kv',
       h('label', '이름'), nm,
+      h('label', '판정'), hs,
       h('label', '보이기'), h('label.chk', vis, '보임 (끄면 내보내기에서도 빠짐)'),
       h('label', '잠그기'), h('label.chk', lock, '잠금 (못 옮기게)'),
       h('label', '투명도'), h('div.row.gap', op, opv),

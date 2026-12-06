@@ -5,6 +5,7 @@ import { encodePNG } from './png.js';
 import { isGenericDir, GENERIC_STEM } from './classify.js';
 import { unityFiles, singleMeta, spritesMeta } from './unity.js';
 import { adjActive } from './adjust.js';
+import { atlasJSON } from './hitbox.js';
 
 const GROUP_DIR = {
   sprite: 'sprites', tileset: 'tilesets', background: 'backgrounds', ui: 'ui', audio: 'audio', props: 'props',
@@ -399,9 +400,17 @@ export async function runExport(S, plan, opts, outDir, packFolderName, deps, onP
           const png = o.uniq(`${o.dir}/${safeName(p.name).replace(/\s+/g, '_')}.png`);
           const stemOut = png.replace(/\.png$/i, '');
           const nm = stemOut.split('/').pop();
-          const u = await unityFiles({ name: nm, frames, w: p.anim.w, h: p.anim.h, durations: p.durations, loopMode: p.loop, pivot: p.pivot, ppu: opts.ppu || 100, seed: `${opts.unityProject || S.pack.name}|${stemOut}` });
+          // 프레임마다 판정·이벤트 (고친 것 먼저, 없으면 자동)
+          const hits = deps.hitFrames ? deps.hitFrames(it, p.anim) : null;
+          const u = await unityFiles({ name: nm, frames, w: p.anim.w, h: p.anim.h, durations: p.durations, loopMode: p.loop, pivot: p.pivot, ppu: opts.ppu || 100, seed: `${opts.unityProject || S.pack.name}|${stemOut}`,
+            frameEvents: opts.unityEvents && hits ? hits.map(x => x.events) : null });
           await writePNG(png, u.png.w, u.png.h, u.png.data);
           await writeText(`${png}.meta`, u.meta);
+          // 같은 이름 JSON: 시트 칸·프레임 시간·기준점·판정·이벤트 (겹치기 결과와 같은 양식 → 이 툴에서 다시 열거나 겹치기에 넣을 수 있음)
+          const W = p.anim.w, H = p.anim.h;
+          const origin = p.pivot === 'bottom' ? { x: Math.round(W / 2), y: H } : { x: Math.round(W / 2), y: Math.round(H / 2) };
+          const entries = frames.map((_, k) => ({ rect: u.info.rects[k], ms: p.durations[k], boxes: hits ? hits[k].boxes : [], events: hits ? hits[k].events : [] }));
+          await writeText(`${stemOut}.json`, JSON.stringify(atlasJSON({ name: nm, image: `${nm}.png`, sheetW: u.png.w, sheetH: u.png.h, frameW: W, frameH: H, entries, origin, loop: p.loop }), null, 1));
           const clip = o.uniq(`${stemOut}.anim`);
           await writeText(clip, u.anim);
           o.rec.unity.push({ clip, sheet: png, frames: u.info.frames, seconds: Math.round(u.info.seconds * 1000) / 1000, durations: p.durations, loop: p.loop, pivot: p.pivot, ppu: opts.ppu || 100 });
