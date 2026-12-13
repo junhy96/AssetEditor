@@ -189,7 +189,8 @@ export function planExport(S, opts) {
     }
     // 오브젝트 모음: 상자 위치를 적고(유니티에서 같은 자리로 자를 때), 오브젝트마다 딱 맞게 자른 PNG
     if (it.kind === 'objects' && it.objects) {
-      rec.objects = it.objects.map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h }));
+      // cut: 상자가 옆 오브젝트와 겹쳐서, 상자째가 아니라 제 모양대로 잘랐다는 표시
+      rec.objects = it.objects.map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h, ...(o.cut ? { cut: true } : {}) }));
       rec.objectCount = it.objects.length;
       if (opts.objSlice) {
         const stem = safeName(stemOf(it.main.n));
@@ -252,6 +253,9 @@ export function planUnityProject(S, opts) {
     else ops.push({ t: 'copy', src: it.main.p, dst });
     ops.push({ t: 'gen', item: it, what: 'u-meta', dst, edited });
     genCount++;
+    // 상자가 옆 오브젝트와 겹치는 오브젝트는 한 장 위 상자(스프라이트)로 자르면 옆 그림이 섞인다 → 제 모양대로 잘라 따로 PNG
+    const cutN = it.kind === 'objects' && !edited && it.objects ? it.objects.filter(o => o.cut).length : 0;
+    if (cutN) { ops.push({ t: 'gen', item: it, what: 'u-objcut', dir: `${dir}/${stem}_objects`, stem, uniq }); genCount += cutN * 2; }
     if (['tiles', 'objects', 'sheet'].includes(it.kind) && !edited) count.sliced++; else count.image++;
   }
   return { ops, info: [], tops: new Map(), genCount, copyCount: ops.filter(o => o.t === 'copy').length, unityProject: true, count };
@@ -377,8 +381,10 @@ export async function runExport(S, plan, opts, outDir, packFolderName, deps, onP
         if (o.edited) { const im = await deps.editedImageOf(it); w = im.w; h = im.h; }
         const stem = o.dst.split('/').pop().replace(/\.[^.]+$/, '').replace(/\s+/g, '_');
         let meta;
-        if (!o.edited && it.kind === 'objects' && it.objects && it.objects.length > 1) {
-          meta = await spritesMeta({ seed, names: it.objects.map((_, k) => `${stem}_obj${k + 1}`), rects: it.objects.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h })), texW: w, texH: h, ppu, pivot: 'bottom' });
+        const keep = !o.edited && it.kind === 'objects' && it.objects && it.objects.length > 1 ? it.objects.map((b, k) => ({ b, k })).filter(x => !x.b.cut) : [];
+        if (keep.length) {
+          // 겹치는 오브젝트(cut)는 빼고 (따로 PNG 로 나감 — u-objcut). 이름 번호는 툴의 오브젝트 번호 그대로
+          meta = await spritesMeta({ seed, names: keep.map(x => `${stem}_obj${x.k + 1}`), rects: keep.map(({ b }) => ({ x: b.x, y: b.y, w: b.w, h: b.h })), texW: w, texH: h, ppu, pivot: 'bottom' });
         } else if (!o.edited && ['tiles', 'sheet'].includes(it.kind) && it.grid && !(it._atlas && it._atlas.frames.length)) {
           const rects = gridRects(w, h, it.grid);
           meta = rects.length > 1 ? await spritesMeta({ seed, names: rects.map((_, k) => `${stem}_${k}`), rects, texW: w, texH: h, ppu, pivot: 'center' }) : await singleMeta({ seed, texW: w, texH: h, ppu });
@@ -387,6 +393,18 @@ export async function runExport(S, plan, opts, outDir, packFolderName, deps, onP
         }
         await writeText(`${o.dst}.meta`, meta);
         tick(1);
+      } else if (o.what === 'u-objcut') {
+        // 상자가 겹치는 오브젝트: 제 모양대로 잘라 PNG + 스프라이트 .meta (번호는 툴의 오브젝트 번호)
+        const anim = await deps.animFull(it);
+        const ppu = opts.ppu || 100;
+        for (let k = 0; k < anim.count; k++) {
+          const b = anim.boxes[k];
+          if (!b.cut) continue;
+          const dst = o.uniq(`${o.dir}/${o.stem}_obj${k + 1}.png`);
+          await writePNG(dst, b.w, b.h, anim.objectRGBA(k));
+          await writeText(`${dst}.meta`, await singleMeta({ seed: `${opts.unityProject || S.pack.name}|${dst}`, texW: b.w, texH: b.h, ppu, pivot: 'bottom' }));
+          tick(2, `${it.name} 겹친 오브젝트 따로 자르는 중…`);
+        }
       } else if (o.what === 'single-edit') {
         const im = await deps.editedImageOf(it);
         await writePNG(o.dst, im.w, im.h, im.data);

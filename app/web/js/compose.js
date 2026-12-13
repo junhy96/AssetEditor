@@ -10,6 +10,7 @@ import { getRGBA } from './images.js';
 import { SheetAnim, SeqAnim, AseAnim, DecodedAnim, AtlasAnim, StillAnim, EditedAnim, decodeAnimated, parseAtlas } from './anim.js';
 import { AseDoc } from './aseprite.js';
 import { crop } from './png.js';
+import { objectCrop } from './detect.js';
 import { adjActive, adjSize, applyAdjust } from './adjust.js';
 import { spriteSheet, gridSheet, keysFromSegments, animClipMulti, guidFor, nativeMeta, prefabMeta, controllerYaml, prefabYaml, yname } from './unity.js';
 import { hitAt, atlasJSON, evLabel } from './hitbox.js';
@@ -65,7 +66,8 @@ export class SourceStore {
     let anim, atlasFrames = null;
     if (src.kind === 'still' || src.kind === 'object') {
       let img = await getRGBA(pid, src.p);
-      if (src.kind === 'object' && src.box) { const b = src.box; img = { w: b.w, h: b.h, data: crop(img.data, img.w, img.h, b.x, b.y, b.w, b.h) }; }
+      // 상자가 옆 오브젝트와 겹치는 오브젝트(cut)는 제 모양대로 잘라 옆 그림이 안 섞이게
+      if (src.kind === 'object' && src.box) { const b = src.box; img = { w: b.w, h: b.h, data: src.cut ? objectCrop(img.data, img.w, img.h, { ...b, parts: src.parts }, src.merge ?? 2) : crop(img.data, img.w, img.h, b.x, b.y, b.w, b.h) }; }
       if (src.kind === 'still' && edit && adjActive(edit.adj)) { const s = adjSize(edit.adj, img.w, img.h); img = { w: s.w, h: s.h, data: applyAdjust(img.data, img.w, img.h, edit.adj) }; }
       anim = new StillAnim(img);
     } else {

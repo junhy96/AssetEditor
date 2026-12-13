@@ -59,3 +59,13 @@ export function toast(msg, kind = 'info', ms = 3500) {
 }
 
 export function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+// (x, y) 를 품은 상자 중 가장 작은 것의 번호 (없으면 -1). 소품 오브젝트 상자는 서로 겹칠 수 있어서 큰 상자보다 안쪽 것을 고른다.
+export function rectAt(list, x, y, ok = null) {
+  let best = -1, area = Infinity;
+  (list || []).forEach((f, i) => {
+    if (!f || (ok && !ok(f)) || x < f.x || x >= f.x + f.w || y < f.y || y >= f.y + f.h) return;
+    if (f.w * f.h < area) { area = f.w * f.h; best = i; }
+  });
+  return best;
+}

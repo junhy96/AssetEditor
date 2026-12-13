@@ -417,7 +417,8 @@ export function guessPackKind(name) {
 
 // 오브젝트 모음인가: an.objects(덩어리 상자들)와 칸 분석, 이름을 같이 본다
 export function objectSheetLike(f, an, group, packFx = false, packProps = false, packChar = false) {
-  const objs = an && an.objects;
+  // 판단은 상자가 겹치는 덩어리를 합친 수로 (자르는 건 따로 — detect.js findObjects 의 merged 설명)
+  const objs = an && an.objects && (an.objects.merged || an.objects);
   if (!objs || objs.length < 3) return false;
   if (['fx', 'ui', 'preview', 'font'].includes(group) || f.part || f.fontPage) return false;
   if (packFx) return false; // 효과 팩: 칸마다 알갱이가 여럿인 효과 시트가 많음
@@ -529,8 +530,9 @@ export function buildItems(ctx, analyses) {
     if (f.atlas) it.atlas = f.atlas;
     // 칸마다 덩어리가 여럿인 시트면 오른쪽에 "오브젝트 모음으로 바꿔 보기" 안내를 띄우려고 숫자를 남김
     if (it.kind === 'sheet' && !f.atlas && !['fx', 'ui'].includes(group)) {
-      const sp = cellSpread(sh, an.objects);
-      if (sp && sp.perCell >= 1.8) it.objHint = { perCell: sp.perCell, objects: an.objects.length };
+      const objs = an.objects && (an.objects.merged || an.objects);
+      const sp = cellSpread(sh, objs);
+      if (sp && sp.perCell >= 1.8) it.objHint = { perCell: sp.perCell, objects: objs.length };
     }
     // 번호 묶기 후보: 낱장 그림과 (아틀라스 없는) 시트 둘 다 — 낱장 프레임이 "2칸 시트"로 잘못 읽힐 때가 있어서
     if (['single', 'sheet'].includes(it.kind) && ['sprite', 'fx', 'sheet', 'ui'].includes(group) && !f.atlas) singles.push(it);

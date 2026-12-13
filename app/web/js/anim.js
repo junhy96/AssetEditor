@@ -1,6 +1,6 @@
 // 애니메이션 "프레임 공급기" 들: 시트, 낱장 묶음, Aseprite, GIF, 아틀라스(json/xml)
 // 모두 같은 모양: w, h, count, rgba(i), canvas(i), duration(i)
-import { alphaMask, gridFrames } from './detect.js';
+import { alphaMask, gridFrames, objectCrop } from './detect.js';
 import { crop, blit } from './png.js';
 import { toCanvas } from './images.js';
 import { adjActive, adjSize, applyAdjust } from './adjust.js';
@@ -243,6 +243,8 @@ export class ObjectsAnim extends Base {
   }
   objectRGBA(i) {
     const b = this.boxes[i];
+    // 상자가 옆 오브젝트와 겹치면 제 모양대로 (옆 오브젝트 픽셀이 섞이지 않게)
+    if (b.cut) return objectCrop(this.img.data, this.img.w, this.img.h, b, b.m ?? 2);
     return crop(this.img.data, this.img.w, this.img.h, b.x, b.y, b.w, b.h);
   }
   rgba(i) {

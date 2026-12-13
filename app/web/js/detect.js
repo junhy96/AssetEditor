@@ -244,22 +244,21 @@ export function sheetLoss(mask, w, h, grid, rowMode = false, framesMask = mask) 
 }
 
 // 오브젝트 모음(맵 소품 시트): 투명한 바탕 위에 떨어져 놓인 덩어리를 하나씩 찾는다.
-// 1) 이어진 픽셀(대각선 포함, 아주 옅은 픽셀도)끼리 한 조각 — 줄마다 이어진 구간을 위 줄과 이어 붙이는 방식
-// 2) 상자 사이 빈틈이 merge px 이하인 조각은 하나로 합친다 (풀잎 가닥, 떨어진 그림자 등)
-// 모든 픽셀이 어떤 오브젝트에든 들어가므로 빠지는 픽셀이 없다.
-// 결과: [{x, y, w, h, px}] 읽는 순서(위 줄부터, 줄 안에서는 왼쪽부터). 너무 크거나 조각이 너무 많으면 null.
-export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
-  if (w * h > 36e6) return null;
-  const fa = mask.faint;
-  const on = i => mask[i] || (fa && fa[i]);
+// 픽셀 사이 빈틈이 merge px 이하인 픽셀끼리 한 조각 (대각선 포함). merge 0 = 맞닿은 픽셀만.
+// 줄마다 이어진 구간을 위 merge+1 줄의 가까운 구간과 이어 붙이는 방식.
+// 결과: [{x0, y0, x1, y1, px}] (순서 없음). 구간이 너무 많으면 null.
+function pixelGroups(on, w, h, merge) {
+  // R 픽셀(가로·세로·대각선 중 큰 쪽) 안에 있는 픽셀끼리 한 조각 = 빈틈이 merge px 이하
+  const R = Math.max(0, merge | 0) + 1;
   const parent = [];
   const RY = [], RX0 = [], RX1 = [];
   const find = a => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  let prev = [];
+  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+  const recent = []; // 바로 위 R 줄의 구간 id (줄마다 왼쪽부터)
   for (let y = 0; y < h; y++) {
     const cur = [];
     const r = y * w;
-    let x = 0, j = 0;
+    let x = 0;
     while (x < w) {
       if (!on(r + x)) { x++; continue; }
       const x0 = x;
@@ -267,16 +266,19 @@ export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
       const x1 = x - 1;
       const id = parent.length;
       parent.push(id); RY.push(y); RX0.push(x0); RX1.push(x1);
-      // 위 줄 구간 중 [x0-1, x1+1] 과 겹치는 것과 같은 조각 (대각선 포함)
-      while (j < prev.length && RX1[prev[j]] < x0 - 1) j++;
-      for (let k = j; k < prev.length && RX0[prev[k]] <= x1 + 1; k++) {
-        const ra = find(prev[k]), rb = find(id);
-        if (ra !== rb) parent[rb] = ra;
+      // 같은 줄 왼쪽 구간과 빈틈이 merge 이하
+      for (let k = cur.length - 1; k >= 0 && RX1[cur[k]] >= x0 - R; k--) join(cur[k], id);
+      // 위 R 줄에서 [x0-R, x1+R] 과 겹치는 구간
+      for (const row of recent) {
+        let lo = 0, hi = row.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (RX1[row[mid]] < x0 - R) lo = mid + 1; else hi = mid; }
+        for (let k = lo; k < row.length && RX0[row[k]] <= x1 + R; k++) join(row[k], id);
       }
       cur.push(id);
     }
     if (parent.length > 3e6) return null;
-    prev = cur;
+    recent.push(cur);
+    if (recent.length > R) recent.shift();
   }
   const comp = new Map();
   for (let id = 0; id < parent.length; id++) {
@@ -289,21 +291,69 @@ export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
     if (RY[id] > c.y1) c.y1 = RY[id];
     c.px += RX1[id] - RX0[id] + 1;
   }
-  let boxes = [...comp.values()];
-  if (boxes.length > maxObjects * 5) return null;
-  // 가까운 조각 합치기 (더 합칠 게 없을 때까지)
-  const m = Math.max(0, merge | 0) + 1;
-  for (let changed = true; changed;) {
+  return [...comp.values()];
+}
+
+// 오브젝트 모음(맵 소품 시트): 투명한 바탕 위에 떨어져 놓인 덩어리를 하나씩 찾는다.
+// 1) 픽셀 사이 빈틈이 merge px 이하인 픽셀끼리 한 오브젝트 (대각선 포함, 아주 옅은 픽셀도) — 풀잎 가닥, 떨어진 그림자 등.
+// 2) 상자가 다른 오브젝트 상자와 겹쳐도 합치지 않는다. 그런 오브젝트에는 cut: true 를 붙이고,
+//    자를 때 상자째가 아니라 제 모양대로 자른다 (objectCrop) — 옆 오브젝트 픽셀이 섞이지 않게.
+//    (2026-12-10 고침: 전에는 "상자 사이 빈틈이 merge 이하"면 합쳐서, 촘촘히 놓인 소품이 줄줄이 커진 상자에 먹혀
+//     시트 절반이 한 덩어리가 됐다 — SSW2 dec_props 풀 무더기 259조각 → 1개. 가지처럼 상자가 서로 겹치는 소품도 뭉쳤다.)
+// 모든 픽셀이 어떤 오브젝트에든 들어가므로 빠지는 픽셀이 없다.
+// 결과: [{x, y, w, h, px, cut?, m?}] 읽는 순서(위 줄부터, 줄 안에서는 왼쪽부터). cut 이면 m = 자를 때 쓸 merge.
+// 결과.merged = 상자가 겹치는 것끼리 합친 상자들 (같은 모양) — "이 그림이 소품 모음인가" 판단(classify.js)에만 쓴다.
+//   판단은 2026-12-10 전과 같은 덩어리 수로 해서, 자르는 방식을 고쳐도 다른 그림의 분류가 바뀌지 않게.
+// 너무 크거나 조각이 너무 많으면 null.
+export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
+  if (w * h > 36e6) return null;
+  const fa = mask.faint;
+  let boxes = pixelGroups(i => mask[i] || (fa && fa[i]), w, h, merge);
+  if (!boxes || boxes.length > maxObjects * 5) return null;
+  // 6픽셀 안 되는 티끌이 다른 오브젝트 상자 안에 있거나 빈틈 merge 이하로 붙어 있으면 그 오브젝트에 붙인다 (가장 작은 상자).
+  // 붙인 오브젝트는 parts 에 원래 덩어리와 티끌 상자를 적어 둔다 (모양대로 자를 때 같이 남기려고).
+  const mg = Math.max(0, merge | 0);
+  const bigs = boxes.filter(b => b.px >= 6), specks = boxes.filter(b => b.px < 6);
+  if (bigs.length && specks.length && bigs.length * specks.length <= 2e7) {
+    for (const s of specks) {
+      let host = null, area = Infinity;
+      for (const b of bigs) {
+        const near = s.x0 - (b.x1 + 1) <= mg && b.x0 - (s.x1 + 1) <= mg && s.y0 - (b.y1 + 1) <= mg && b.y0 - (s.y1 + 1) <= mg;
+        const a = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1);
+        if (near && a < area) { area = a; host = b; }
+      }
+      if (!host) continue;
+      if (!host.parts) host.parts = [[host.x0, host.y0, host.x1, host.y1]];
+      host.parts.push([s.x0, s.y0, s.x1, s.y1]);
+      host.x0 = Math.min(host.x0, s.x0); host.y0 = Math.min(host.y0, s.y0);
+      host.x1 = Math.max(host.x1, s.x1); host.y1 = Math.max(host.y1, s.y1);
+      host.px += s.px;
+      s.dead = true;
+    }
+    boxes = boxes.filter(b => !b.dead);
+  }
+  // 상자가 겹치는 오브젝트 표시 (모양대로 잘라야 함)
+  boxes.sort((a, b) => a.x0 - b.x0);
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i];
+    for (let k = i + 1; k < boxes.length && boxes[k].x0 <= a.x1; k++) {
+      const b = boxes[k];
+      if (b.y0 <= a.y1 && a.y0 <= b.y1) a.cut = b.cut = true;
+    }
+  }
+  // 판단용: 겹치는 상자끼리 합치기 (더 합칠 게 없을 때까지 — 합쳐서 커진 상자가 다른 상자와 또 겹칠 수 있음)
+  let merged = boxes.map(b => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, px: b.px }));
+  for (let changed = boxes.some(b => b.cut); changed;) {
     changed = false;
-    boxes.sort((a, b) => a.x0 - b.x0);
-    for (let i = 0; i < boxes.length; i++) {
-      const a = boxes[i];
+    merged.sort((a, b) => a.x0 - b.x0);
+    for (let i = 0; i < merged.length; i++) {
+      const a = merged[i];
       if (a.dead) continue;
-      for (let k = i + 1; k < boxes.length; k++) {
-        const b = boxes[k];
+      for (let k = i + 1; k < merged.length; k++) {
+        const b = merged[k];
         if (b.dead) continue;
-        if (b.x0 > a.x1 + m) break;
-        if (b.y0 <= a.y1 + m && a.y0 <= b.y1 + m) {
+        if (b.x0 > a.x1) break;
+        if (b.y0 <= a.y1 && a.y0 <= b.y1) {
           if (b.x1 > a.x1) a.x1 = b.x1;
           if (b.y0 < a.y0) a.y0 = b.y0;
           if (b.y1 > a.y1) a.y1 = b.y1;
@@ -313,13 +363,23 @@ export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
         }
       }
     }
-    boxes = boxes.filter(b => !b.dead);
+    merged = merged.filter(b => !b.dead);
   }
-  if (boxes.length > maxObjects) return null;
-  // 읽는 순서: 세로 가운데가 지금 줄 범위 안이면 같은 줄
-  boxes.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  if (merged.length > maxObjects) return null;
+  const out = readingOrder(boxes).map(b => {
+    const o = { x: b.x0, y: b.y0, w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, px: b.px };
+    if (b.cut) { o.cut = true; o.m = mg; if (b.parts) o.parts = b.parts; }
+    return o;
+  });
+  out.merged = readingOrder(merged).map(b => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, px: b.px }));
+  return out;
+}
+
+// 읽는 순서: 세로 가운데가 지금 줄 범위 안이면 같은 줄, 줄 안에서는 왼쪽부터
+function readingOrder(boxes) {
+  const sorted = [...boxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
   const lines = [];
-  for (const b of boxes) {
+  for (const b of sorted) {
     const cy = (b.y0 + b.y1) / 2;
     const L = lines.length ? lines[lines.length - 1] : null;
     if (L && cy <= L.y1) { L.items.push(b); if (b.y1 > L.y1) L.y1 = b.y1; }
@@ -328,7 +388,66 @@ export function findObjects(mask, w, h, { merge = 2, maxObjects = 4000 } = {}) {
   const out = [];
   for (const L of lines) {
     L.items.sort((a, b) => a.x0 - b.x0);
-    for (const b of L.items) out.push({ x: b.x0, y: b.y0, w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, px: b.px });
+    out.push(...L.items);
+  }
+  return out;
+}
+
+// 오브젝트 하나를 제 모양대로 잘라 낸 RGBA (상자 크기). 상자 안을 같은 규칙(빈틈 merge px 이하)으로 다시 묶어
+// 상자와 꼭 맞는 묶음(box.parts 가 있으면 그 상자들과 꼭 맞는 묶음들 — 붙인 티끌 포함) = 그 오브젝트만 남기고,
+// 상자 안에 들어온 옆 오브젝트 픽셀은 지운다.
+// 맞는 묶음이 없으면(옛 규칙으로 합친 상자, 손으로 정한 상자 등) 상자 안을 그대로 돌려준다.
+export function objectCrop(rgba, W, H, box, merge = 2) {
+  const { x: bx, y: by, w: bw, h: bh } = box;
+  const out = new Uint8ClampedArray(bw * bh * 4);
+  for (let y = 0; y < bh; y++) {
+    const sy = by + y;
+    if (sy < 0 || sy >= H) continue;
+    const x0 = Math.max(0, bx), x1 = Math.min(W, bx + bw);
+    if (x1 > x0) out.set(rgba.subarray((sy * W + x0) * 4, (sy * W + x1) * 4), (y * bw + (x0 - bx)) * 4);
+  }
+  const R = Math.max(0, merge | 0) + 1;
+  // 상자 안 그림 픽셀을 다시 묶는다 (구간마다 묶음 id 를 남겨, 맞는 묶음만 고를 수 있게)
+  const on = i => out[i * 4 + 3] > 0;
+  const parent = [], RY = [], RX0 = [], RX1 = [];
+  const find = a => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+  const recent = [];
+  for (let y = 0; y < bh; y++) {
+    const cur = [];
+    let x = 0;
+    while (x < bw) {
+      if (!on(y * bw + x)) { x++; continue; }
+      const x0 = x;
+      while (x < bw && on(y * bw + x)) x++;
+      const id = parent.length;
+      parent.push(id); RY.push(y); RX0.push(x0); RX1.push(x - 1);
+      for (let k = cur.length - 1; k >= 0 && RX1[cur[k]] >= x0 - R; k--) join(cur[k], id);
+      for (const row of recent) for (const q of row) if (RX1[q] >= x0 - R && RX0[q] <= x - 1 + R) join(q, id);
+      cur.push(id);
+    }
+    recent.push(cur);
+    if (recent.length > R) recent.shift();
+  }
+  const ext = new Map();
+  for (let id = 0; id < parent.length; id++) {
+    const r = find(id);
+    let e = ext.get(r);
+    if (!e) ext.set(r, e = [RX0[id], RY[id], RX1[id], RY[id]]);
+    if (RX0[id] < e[0]) e[0] = RX0[id];
+    if (RY[id] < e[1]) e[1] = RY[id];
+    if (RX1[id] > e[2]) e[2] = RX1[id];
+    if (RY[id] > e[3]) e[3] = RY[id];
+  }
+  const want = (box.parts && box.parts.length ? box.parts.map(p => [p[0] - bx, p[1] - by, p[2] - bx, p[3] - by]) : [[0, 0, bw - 1, bh - 1]])
+    .map(p => p.join(','));
+  const keep = new Set();
+  for (const [r, e] of ext) if (want.includes(e.join(','))) keep.add(r);
+  if (!keep.size || keep.size === ext.size) return out;
+  for (let id = 0; id < parent.length; id++) {
+    if (keep.has(find(id))) continue;
+    const row = RY[id] * bw;
+    out.fill(0, (row + RX0[id]) * 4, (row + RX1[id] + 1) * 4);
   }
   return out;
 }

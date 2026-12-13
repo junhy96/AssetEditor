@@ -1,5 +1,6 @@
 // 미리보기 화면: 정수배 확대(도트가 안 뭉개지게), 바둑판 배경, 끌어서 이동, 애니메이션 재생
 import { toCanvas } from './images.js';
+import { rectAt } from './util.js';
 
 export const ZOOMS = [1 / 8, 1 / 6, 1 / 4, 1 / 3, 1 / 2, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32];
 
@@ -405,7 +406,7 @@ export class Viewer {
     cv.addEventListener('dblclick', e => {
       if (this.mode === 'sheet' && this.frames && this.onDblFrame) {
         const p = this.pixelAt(e);
-        const i = p.inside ? this.frames.findIndex(f => p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y < f.y + f.h) : -1;
+        const i = p.inside ? rectAt(this.frames, p.x, p.y) : -1;
         if (i >= 0) { this.setFrame(i); this.onDblFrame(i); return; }
       }
       this.fit();
@@ -446,7 +447,7 @@ export class Viewer {
     if (this.mode !== 'sheet' || !this.frames) return;
     const p = this.pixelAt(e);
     if (!p.inside) return;
-    const i = this.frames.findIndex(f => p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y < f.y + f.h);
+    const i = rectAt(this.frames, p.x, p.y);
     if (i >= 0) this.setFrame(i);
   }
 }

@@ -1,5 +1,5 @@
 // 에셋 정리 도우미 — 화면 전체
-import { $, $$, h, fmtBytes, debounce, toast, safeName } from './util.js';
+import { $, $$, h, fmtBytes, debounce, toast, safeName, rectAt } from './util.js';
 import * as api from './api.js';
 import { getRGBA, clearImages, thumbURL } from './images.js';
 import { alphaMask, analyzeSheet, opaqueRatio, gridFrames, rowInfo, hashRGBA, sheetLoss, findObjects, imageSig } from './detect.js';
@@ -1174,7 +1174,7 @@ async function itemParts(id) {
       out.push({ label: '그림 한 장', src: { ...base, kind: 'still', label: nm, pivot: e.pivot || 'center' } });
     } else if (it.kind === 'objects') {
       await animFor(it);
-      (it.objects || []).forEach((b, k) => out.push({ label: `${k + 1}번 오브젝트 (${b.w}×${b.h})`, src: { ...base, kind: 'object', box: { x: b.x, y: b.y, w: b.w, h: b.h }, label: `${nm} ${k + 1}`, pivot: 'bottom' } }));
+      (it.objects || []).forEach((b, k) => out.push({ label: `${k + 1}번 오브젝트 (${b.w}×${b.h})`, src: { ...base, kind: 'object', box: { x: b.x, y: b.y, w: b.w, h: b.h }, ...(b.cut ? { cut: true, merge: b.m ?? 2, ...(b.parts ? { parts: b.parts } : {}) } : {}), label: `${nm} ${k + 1}`, pivot: 'bottom' } }));
       if (S.shown === it && viewer.anim === it._anim) def = Math.min(out.length - 1, viewer.frame);
       out.push({ label: '그림 전체 한 장', src: { ...base, kind: 'still', label: nm, pivot: 'center' } });
     }
@@ -3141,7 +3141,7 @@ function placeOf(it, r) {
   if (r.aseFrame !== undefined) return `${r.aseFrame + 1}번 프레임`;
   if (it && it.kind === 'sequence') return `${it.files.findIndex(f => f.p === r.path) + 1}번 프레임`;
   if (it && it.kind === 'objects' && it.objects) {
-    const k = it.objects.findIndex(o => cx >= o.x && cx < o.x + o.w && cy >= o.y && cy < o.y + o.h);
+    const k = rectAt(it.objects, cx, cy);
     if (k >= 0) return `${k + 1}번 오브젝트`;
   }
   if (it && it.kind === 'sheet' && it._atlas && it._atlas.frames.length) {
@@ -3283,7 +3283,7 @@ async function goFind(r) {
     viewer.stop();
     const fr = viewer.frames || [];
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    const k = fr.findIndex(f => cx >= f.x && cx < f.x + f.w && cy >= f.y && cy < f.y + f.h);
+    const k = rectAt(fr, cx, cy);
     if (k >= 0) viewer.setFrame(k);
     viewer.marks = [{ x: r.x, y: r.y, w: r.w, h: r.h, color: '#ff4fd8' }];
   }
@@ -3335,7 +3335,7 @@ function objectsPanel(it) {
     recomputeObjects(it);
   }, 150));
   out.push(h('div.kv2', h('label', '가까운 조각 합치기 (px)', mi)));
-  out.push(h('div.note', '조각 사이 빈틈이 이 값 이하면 한 오브젝트로 합쳐요. 풀잎처럼 가닥이 떨어진 게 따로 나뉘면 키우고, 붙어 있는 소품이 하나로 뭉치면 줄이세요. (0 = 맞닿은 것만)'))
+  out.push(h('div.note', '조각 사이 빈틈(픽셀 거리)이 이 값 이하면 한 오브젝트로 합쳐요. 상자가 옆 오브젝트와 겹쳐도 합치지 않고, 자를 때 제 모양대로 잘라요(옆 그림이 안 섞이게). 풀잎처럼 가닥이 떨어진 게 따로 나뉘면 키우고, 붙어 있는 소품이 하나로 뭉치면 줄이세요. (0 = 맞닿은 것만)'))
   const fit = h('input', { type: 'checkbox', checked: it.objFit !== false });
   fit.addEventListener('change', () => {
     it.objFit = fit.checked;
